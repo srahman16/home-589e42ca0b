@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101418">
+<title>Home 360 scan</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #101418; color: #eef2f6; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, #1c2530 0%, #0c0f13 75%); z-index: 20; padding: 20px; box-sizing: border-box; }
+  #card { max-width: 440px; text-align: center; }
+  #card h1 { font-size: 24px; margin: 0 0 8px; font-weight: 650; }
+  #card p { margin: 0 0 16px; color: #b9c3cd; }
+  #card .keys { font-size: 13px; color: #8e9aa6; text-align: left; margin: 14px auto 0; max-width: 360px; }
+  #card .keys b { color: #d5dde5; font-weight: 600; }
+  #go { font: inherit; font-weight: 600; font-size: 17px; padding: 13px 30px; border-radius: 26px; border: 0; background: #3d8bfd; color: #fff; min-width: 220px; }
+  #go:disabled { background: #2a3440; color: #9aa6b2; }
+  #bar { height: 4px; background: #2a3440; border-radius: 2px; margin: 14px auto 0; width: 220px; overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; background: #3d8bfd; transition: width .2s; }
+  .ui { position: fixed; z-index: 10; display: flex; gap: 8px; }
+  .ui button { font: inherit; font-size: 14px; font-weight: 600; min-width: 46px; height: 46px; padding: 0 14px; border-radius: 23px; border: 1px solid rgba(255,255,255,.16); background: rgba(16, 20, 26, .72); color: #fff; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  .ui button:active, .ui button.on { background: rgba(61, 139, 253, .85); }
+  #tour { bottom: calc(16px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); }
+  #side { right: calc(12px + env(safe-area-inset-right)); top: calc(12px + env(safe-area-inset-top)); flex-direction: column; }
+  #info { position: fixed; z-index: 10; left: calc(12px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top)); padding: 6px 12px; border-radius: 14px; background: rgba(16, 20, 26, .6); font-size: 13px; color: #c9d2db; pointer-events: none; }
+  #stick { position: fixed; z-index: 10; left: calc(22px + env(safe-area-inset-left)); bottom: calc(84px + env(safe-area-inset-bottom)); width: 120px; height: 120px; border-radius: 50%; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.16); touch-action: none; display: none; }
+  #stick i { position: absolute; left: 50%; top: 50%; width: 50px; height: 50px; margin: -25px 0 0 -25px; border-radius: 50%; background: rgba(255,255,255,.35); }
+  #help { position: fixed; z-index: 15; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(8,10,13,.72); padding: 20px; }
+  #help div { max-width: 420px; background: #161c23; border-radius: 16px; padding: 18px 20px; font-size: 14px; color: #c9d2db; }
+  #help b { color: #fff; }
+  body.ready #stick { display: block; }
+  @media (pointer: fine) { body.ready:not(.touch) #stick { display: none; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./three.module.min.js", "three/addons/": "./addons/", "@sparkjsdev/spark": "./spark.module.js" } }
+</script>
+</head>
+<body>
+<div id="start"><div id="card">
+  <h1>Home 360 scan</h1>
+  <p>A walkable 3D scan of the house, inside and out, computed from a single 360&deg; video walk-through.</p>
+  <button id="go" disabled>Loading…</button>
+  <div id="bar"><i></i></div>
+  <div class="keys" id="keys"></div>
+</div></div>
+<div id="info"></div>
+<div class="ui" id="side">
+  <button id="bUp" title="Raise eye height">&#9650;</button>
+  <button id="bDn" title="Lower eye height">&#9660;</button>
+  <button id="bHelp" title="Controls">?</button>
+</div>
+<div class="ui" id="tour">
+  <button id="bPrev" title="Previous point (,)">&#9664;</button>
+  <button id="bPlay" title="Play the walk-through (P)">&#9654; Tour</button>
+  <button id="bNext" title="Next point (.)">&#9654;</button>
+</div>
+<div id="stick"><i></i></div>
+<div id="help"><div id="helpText"></div></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+
+const P = new URLSearchParams(location.search);
+const $ = id => document.getElementById(id);
+const MOBILE = P.has('mobile') || matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+const go = $('go'), bar = $('bar').firstChild, info = $('info');
+
+const KEYS_TOUCH = '<b>Drag</b> to look around · <b>Tap</b> a spot to move there · <b>Joystick</b> (bottom left) to walk · <b>Pinch</b> to step forward/back · <b>&#9654; Tour</b> plays the walk-through, <b>&#9664; &#9654;</b> step through it.';
+const KEYS_DESK = '<b>Drag</b> to look · <b>W A S D</b> / arrows to walk · <b>Q / E</b> down / up · <b>Click</b> a spot to move there · <b>Wheel</b> step forward/back · <b>P</b> play tour · <b>, .</b> previous / next point · <b>Shift</b> faster.';
+$('keys').innerHTML = MOBILE ? KEYS_TOUCH : KEYS_DESK;
+if (MOBILE) document.body.classList.add('touch');
+$('helpText').innerHTML = (MOBILE ? KEYS_TOUCH : KEYS_DESK) + '<br><br>The scan is made of millions of small coloured blobs (Gaussian splats). Areas the camera never saw closely look soft or smeared.';
+
+// ---------- renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+const DPR = Math.min(devicePixelRatio, MOBILE ? +(P.get('dpr') || 1.25) : 2);
+renderer.setPixelRatio(DPR);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const canvas = renderer.domElement;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+const camera = new THREE.PerspectiveCamera(MOBILE ? 70 : 62, innerWidth / innerHeight, 0.03, 400);
+camera.rotation.order = 'YXZ';
+const spark = new SparkRenderer({ renderer, blurAmount: 0.2 });
+scene.add(spark);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+// ---------- data ----------
+const tour = await (await fetch('tour.json', { cache: 'no-cache' })).json();
+const WP = tour.waypoints.map(w => ({ p: new THREE.Vector3(...w.p), yaw: w.yaw, name: w.name || '' }));
+const quality = P.get('q') || (MOBILE ? 'lite' : 'full');
+const src = tour.scans[quality] || tour.scans.lite;
+
+async function fetchScan(s) {   // pieces are fetched in parallel (web hosts limit single file size), with retries
+  const total = s.parts.reduce((a, p) => a + p.bytes, 0); let got = 0;
+  const one = async (p, tries = 0) => {
+    try {
+      const r = await fetch(p.f); if (!r.ok) throw new Error('HTTP ' + r.status);
+      const reader = r.body.getReader(); const chunks = []; let n = 0;
+      for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); n += value.length; got += value.length;
+        bar.style.width = (100 * got / total).toFixed(1) + '%'; go.textContent = 'Loading ' + Math.floor(100 * got / total) + '%'; }
+      if (n !== p.bytes) throw new Error('incomplete');
+      const out = new Uint8Array(n); let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; } return out;
+    } catch (e) { got = Math.max(0, got - 0); if (tries < 3) { await new Promise(r => setTimeout(r, 1500)); return one(p, tries + 1); } throw e; }
+  };
+  const bufs = await Promise.all(s.parts.map(p => one(p)));
+  const all = new Uint8Array(total); let o = 0; for (const b of bufs) { all.set(b, o); o += b.length; } return all;
+}
+let bytes;
+try { bytes = await fetchScan(src); }
+catch (e) { go.textContent = 'Could not load the scan'; $('keys').textContent = e.message + ' — check the connection and reload.'; throw e; }
+go.textContent = 'Preparing…';
+const mesh = new SplatMesh({ fileBytes: bytes, fileName: src.name });
+await mesh.initialized;
+bytes = null;
+mesh.matrixAutoUpdate = false;
+mesh.matrix.fromArray(tour.align);   // COLMAP frame -> metres, Y up
+mesh.matrixWorldNeedsUpdate = true;
+scene.add(mesh);
+
+// ---------- camera state ----------
+let yaw = 0, pitch = 0, tYaw = 0, tPitch = 0;
+const pos = new THREE.Vector3();
+let fly = null, playing = false, playT = 0, cur = +(P.get('wp') || tour.start || 0);
+function setCam(i, instant) {
+  cur = (i + WP.length) % WP.length; const w = WP[cur];
+  if (instant) { pos.copy(w.p); yaw = tYaw = w.yaw; pitch = tPitch = 0; }
+  else flyTo(w.p, w.yaw);
+  showInfo();
+}
+function flyTo(p, y) {
+  const d = pos.distanceTo(p);
+  let dy = y === undefined ? 0 : ((y - tYaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+  fly = { a: pos.clone(), b: p.clone(), t: 0, dur: Math.min(2.2, 0.45 + d * 0.35), y0: tYaw, y1: y === undefined ? tYaw : tYaw + dy };
+}
+function showInfo() { const w = WP[cur]; info.textContent = (w.name ? w.name + ' · ' : '') + 'point ' + (cur + 1) + ' / ' + WP.length + (playing ? ' · playing' : ''); }
+setCam(cur, true);
+
+// ---------- tour playback along the recorded path (Catmull-Rom through waypoints) ----------
+const curve = new THREE.CatmullRomCurve3(WP.map(w => w.p), false, 'centripetal');
+const LEN = curve.getLength();
+const SPEED = 0.75;   // m/s
+function nearestU(p) { let best = 0, bd = 1e9; for (let i = 0; i <= 400; i++) { const d = curve.getPointAt(i / 400).distanceToSquared(p); if (d < bd) { bd = d; best = i / 400; } } return best; }
+function togglePlay(on = !playing) {
+  playing = on; $('bPlay').classList.toggle('on', playing); $('bPlay').innerHTML = playing ? '&#10073;&#10073; Pause' : '&#9654; Tour';
+  if (playing) { fly = null; playT = nearestU(pos); } showInfo();
+}
+
+// ---------- input ----------
+const keys = new Set();
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return; keys.add(e.code);
+  if (e.code === 'KeyP') togglePlay();
+  if (e.code === 'Period') { togglePlay(false); setCam(cur + 1); }
+  if (e.code === 'Comma') { togglePlay(false); setCam(cur - 1); }
+});
+addEventListener('keyup', e => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+const pointers = new Map(); let dragDist = 0, pinch0 = 0, downT = 0;
+canvas.addEventListener('pointerdown', e => {
+  canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 1) { dragDist = 0; downT = performance.now(); }
+  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); }
+});
+canvas.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+  if (pointers.size === 1) {
+    dragDist += Math.abs(dx) + Math.abs(dy);
+    const k = (MOBILE ? 0.0042 : 0.0032) * (camera.fov / 62);
+    tYaw += dx * k; tPitch = THREE.MathUtils.clamp(tPitch - dy * k, -1.45, 1.45);
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y);
+    step((d - pinch0) * 0.012); pinch0 = d; dragDist = 99;
+  }
+});
+const up = e => {
+  const wasTap = pointers.size === 1 && dragDist < 8 && performance.now() - downT < 400;
+  pointers.delete(e.pointerId);
+  if (wasTap) tapMove(e.clientX, e.clientY);
+};
+canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', e => pointers.delete(e.pointerId));
+canvas.addEventListener('wheel', e => { e.preventDefault(); step(-Math.sign(e.deltaY) * 0.4); }, { passive: false });
+
+function forward() { return new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)); }
+function step(m) { togglePlay(false); fly = null; pos.addScaledVector(forward(), m); }
+// Tap: move to the recorded camera point that best matches the tapped direction (real-estate style "click to go there").
+function tapMove(cx, cy) {
+  const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(cx / innerWidth * 2 - 1, -cy / innerHeight * 2 + 1), camera);
+  const dir = ray.ray.direction; let best = -1, bs = -1e9;
+  WP.forEach((w, i) => {
+    const v = w.p.clone().sub(pos); const d = v.length(); if (d < 0.4 || d > 12) return;
+    const flat = new THREE.Vector3(v.x, 0, v.z).normalize(), fd = new THREE.Vector3(dir.x, 0, dir.z).normalize();
+    const ang = Math.acos(THREE.MathUtils.clamp(flat.dot(fd), -1, 1));
+    const vert = Math.abs(Math.atan2(v.y, Math.hypot(v.x, v.z)) - Math.atan2(dir.y, Math.hypot(dir.x, dir.z)));
+    if (ang > 0.45 || (Math.abs(v.y) > 1.2 && vert > 0.5)) return;
+    const s = -ang * 4 - vert * 1.5 - Math.abs(d - 2.5) * 0.25;
+    if (s > bs) { bs = s; best = i; }
+  });
+  togglePlay(false);
+  if (best >= 0) { cur = best; flyTo(WP[best].p); showInfo(); }
+  else flyTo(pos.clone().addScaledVector(new THREE.Vector3(dir.x, 0, dir.z).normalize(), 1.2));
+}
+
+// joystick (touch)
+const stick = $('stick'), knob = stick.firstChild; let sv = { x: 0, y: 0 }, sid = null;
+stick.addEventListener('pointerdown', e => { sid = e.pointerId; stick.setPointerCapture(sid); moveStick(e); togglePlay(false); fly = null; });
+stick.addEventListener('pointermove', e => { if (e.pointerId === sid) moveStick(e); });
+const endStick = () => { sid = null; sv = { x: 0, y: 0 }; knob.style.transform = ''; };
+stick.addEventListener('pointerup', endStick); stick.addEventListener('pointercancel', endStick);
+function moveStick(e) {
+  const r = stick.getBoundingClientRect(); let x = (e.clientX - r.left - r.width / 2) / (r.width / 2), y = (e.clientY - r.top - r.height / 2) / (r.height / 2);
+  const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } sv = { x, y }; knob.style.transform = `translate(${x * 35}px, ${y * 35}px)`;
+}
+let lift = 0;
+const hold = (el, f) => { el.addEventListener('pointerdown', () => { f(1); }); ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => el.addEventListener(t, () => f(0))); };
+hold($('bUp'), v => lift = v); hold($('bDn'), v => lift = -v);
+$('bPrev').onclick = () => { togglePlay(false); setCam(cur - 1); };
+$('bNext').onclick = () => { togglePlay(false); setCam(cur + 1); };
+$('bPlay').onclick = () => togglePlay();
+$('bHelp').onclick = () => $('help').style.display = 'flex';
+$('help').onclick = () => $('help').style.display = 'none';
+
+// ---------- loop ----------
+let last = performance.now();
+const ease = t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+renderer.setAnimationLoop(now => {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const fast = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 2.5 : 1;
+  let mf = 0, ms = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) mf += 1; if (keys.has('KeyS') || keys.has('ArrowDown')) mf -= 1;
+  if (keys.has('KeyD')) ms += 1; if (keys.has('KeyA')) ms -= 1;
+  if (keys.has('ArrowLeft')) tYaw += 1.6 * dt; if (keys.has('ArrowRight')) tYaw -= 1.6 * dt;
+  mf -= sv.y; ms += sv.x;
+  let mu = lift + (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
+  if (mf || ms || mu) { if (playing) togglePlay(false); fly = null;
+    const f = forward(), r = new THREE.Vector3(-f.z, 0, f.x);
+    pos.addScaledVector(f, mf * 1.4 * fast * dt).addScaledVector(r, ms * 1.2 * fast * dt); pos.y += mu * 0.8 * dt; }
+  if (fly) {
+    fly.t = Math.min(1, fly.t + dt / fly.dur); const k = ease(fly.t);
+    pos.lerpVectors(fly.a, fly.b, k); tYaw = fly.y0 + (fly.y1 - fly.y0) * k; if (fly.t >= 1) fly = null;
+  }
+  if (playing) {
+    playT += SPEED * dt / LEN; if (playT >= 1) { playT = 1; togglePlay(false); }
+    pos.copy(curve.getPointAt(playT));
+    const t = curve.getTangentAt(Math.min(0.999, playT + 0.004)); const want = Math.atan2(-t.x, -t.z);
+    let d = ((want - tYaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; tYaw += d * Math.min(1, dt * 1.5);
+    const ci = Math.round(playT * (WP.length - 1)); if (ci !== cur) { cur = ci; showInfo(); }
+  }
+  // smooth look
+  const kL = 1 - Math.exp(-dt * 14);
+  yaw += (tYaw - yaw) * kL; pitch += (tPitch - pitch) * kL;
+  camera.position.copy(pos); camera.rotation.set(-pitch, yaw, 0);
+  renderer.render(scene, camera);
+});
+
+go.disabled = false; go.textContent = 'Enter'; bar.style.width = '100%';
+go.onclick = () => { $('start').remove(); document.body.classList.add('ready'); if (P.get('autoplay') !== null) togglePlay(true); };
+if (P.get('skip') !== null) go.onclick();
+window.__cmd = (k, v) => {   // used by the automated screenshot checks
+  if (k === 'wp') setCam(v, true);
+  if (k === 'yaw') { yaw = tYaw = WP[cur].yaw + v * Math.PI / 180; }
+  if (k === 'pitch') { pitch = tPitch = v * Math.PI / 180; }
+  if (k === 'fov') { camera.fov = v; camera.updateProjectionMatrix(); }
+};
+window.__ready = true;
+</script>
+</body>
+</html>
